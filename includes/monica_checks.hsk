@@ -1,0 +1,85 @@
+function show_line(): bool {
+	report report_level.info "----------------------------------------";
+	return true;
+}
+
+function show_header(): bool {
+	show_line();
+
+	report report_level.info "[HSK] MONICA SOC MULTI AUTO ADJUSTMENT";
+	report report_level.info "[HSK] Auto discover folders + keep original SOC manifest";
+
+	show_line();
+
+	return true;
+}
+
+function show_dataset(): bool {
+	report report_level.info "";
+	report report_level.info "[DATASET]";
+	report report_level.info "Dataset root : " + config.multi_run.root;
+	report report_level.info "Parameters   : " + config.input.parameters;
+	report report_level.info "Output dir  : " + config.output.dir;
+	report report_level.info "";
+
+	return true;
+}
+
+function check_monica(): bool {
+	report report_level.info report_prefix_info + "Checking MONICA runtime";
+
+	bind bool monica_ok from "
+		bin=$(sed -n '/^[[:space:]]*runtime[[:space:]]*{/,/}/p' monica_multi.hconf | awk -F '\"' '/monica_bin[[:space:]]*=/{print $2; exit}')
+
+		if test -n \"$bin\" && test -x \"$bin\"; then
+			echo ok
+		else
+			echo fail
+		fi
+	" contains "ok";
+
+	if(monica_ok) {
+		report report_level.ok report_prefix_ok + "MONICA runtime detected";
+		return true;
+	}
+
+	report report_level.fail report_prefix_fail + "MONICA runtime missing";
+	return false;
+}
+
+function check_project(): bool {
+	report report_level.info report_prefix_info + "Checking multi_run dataset root";
+
+	bind bool project_ok from "
+		dataset_root=$(sed -n '/^[[:space:]]*multi_run[[:space:]]*{/,/}/p' monica_multi.hconf | awk -F '\"' '/root[[:space:]]*=/{print $2; exit}')
+
+		parameters=$(sed -n '/^[[:space:]]*input[[:space:]]*{/,/}/p' monica_multi.hconf | awk -F '\"' '/parameters[[:space:]]*=/{print $2; exit}')
+
+		if test -d \"$dataset_root\" && test -d \"$parameters\" && test -f monica_multiple.hskon && find \"$dataset_root\" -mindepth 2 -maxdepth 2 -name '*_sim.json' | head -n 1 | grep -q .; then
+			echo ok
+		else
+			echo fail
+		fi
+	" contains "ok";
+
+	if(project_ok) {
+		report report_level.ok report_prefix_ok + "Multi dataset valid";
+		return true;
+	}
+
+	report report_level.fail report_prefix_fail + "Multi dataset invalid";
+	return false;
+}
+
+function check_target_config(): bool {
+	report report_level.info report_prefix_info + "Checking SOC targets from monica_multiple.hskon";
+
+	if(data.target_search.tolerance > 0 and data.target_search.max_attempts > 0) 
+	{
+		report report_level.ok report_prefix_ok + "SOC targets detected";
+		return true;
+	}
+
+	report report_level.fail report_prefix_fail + "Invalid SOC target configuration";
+	return false;
+}

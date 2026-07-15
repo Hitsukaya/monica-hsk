@@ -1,0 +1,331 @@
+metadata app_info {
+	title "MONICA SOC Auto Adjustment Runtime"
+	description "HSK MONICA calibration for Soc_1"
+	version "1.4.1-soc-clean-no-snapshot"
+	author "Hitsukaya"
+}
+
+define report_prefix_ok = "[ OK ] ";
+define report_prefix_warn = "[WARN] ";
+define report_prefix_fail = "[FAIL] ";
+define report_prefix_info = "[INFO] ";
+
+struct MonicaDataset {
+	string sim;
+	string crop;
+	string site;
+	string climate;
+	string parameters;
+}
+
+struct SocTarget {
+	string target_date;
+	string target_column;
+	string target_unit;
+	double target_value;
+	double tolerance;
+	int max_attempts;
+}
+
+struct AdjustmentFactors {
+	double soil_soc_factor;
+	double residue_share;
+	string residue_destiny;
+	double tillage_depth_value;
+	double tillage_efficiency_value;
+	double fertilizer_depth_value;
+	double n_demand_value;
+	double irrigation_amount_value;
+}
+
+struct CalibrationAttempt {
+	int id;
+	double actual_soc;
+	double delta;
+	string status;
+	string crop_file;
+	string site_file;
+	string climate_file;
+	string csv_file;
+	string log_file;
+}
+
+enum report_level {
+	ok = 0,
+	warn = 1,
+	fail = 2,
+	info = 3
+}
+
+enum calibration_result {
+	pending = 0,
+	ok = 1,
+	fail = 2,
+	monica_fail = 3,
+	csv_missing = 4,
+	date_missing = 5,
+	column_missing = 6
+}
+
+enum calibration_state {
+	created = 0,
+	checking = 1,
+	preparing = 2,
+	running = 3,
+	finished = 4
+}
+
+function show_line(): bool {
+	report report_level.info "----------------------------------------";
+	return true;
+}
+
+function show_header(): bool {
+	show_line();
+	report report_level.info "[HSK] MONICA SOC AUTO ADJUSTMENT";
+	report report_level.info "[HSK] Target column: Soc_1 [kg C kg-1]";
+	show_line();
+	return true;
+}
+
+function show_dataset(): bool {
+	report report_level.info "";
+	report report_level.info "[DATASET]";
+	report report_level.info "Sim        : " + config.input.sim;
+	report report_level.info "Crop       : " + config.input.crop;
+	report report_level.info "Site       : " + config.input.site;
+	report report_level.info "Climate    : " + config.input.climate;
+	report report_level.info "Parameters : " + config.input.parameters;
+	report report_level.info "";
+	return true;
+}
+
+function check_monica(): bool {
+	report report_level.info report_prefix_info + "Checking MONICA runtime";
+
+	bind bool monica_ok from "bin=$(awk -F '\"' '/monica_bin[[:space:]]*=/{print $2; exit}' monica.hconf); test -n \"$bin\" && test -x \"$bin\" && echo ok || echo fail" contains "ok";
+
+	if(monica_ok) {
+		report report_level.ok report_prefix_ok + "MONICA runtime detected";
+		return true;
+	}
+
+	report report_level.fail report_prefix_fail + "MONICA runtime missing";
+	return false;
+}
+
+function check_project(): bool {
+	report report_level.info report_prefix_info + "Checking MONICA dataset from monica.hconf";
+
+	bind bool project_ok from "get_conf(){ awk -v key=\"$1\" -F '\"' '$0 ~ key \"[[:space:]]*=\" {print $2; exit}' monica.hconf; }; sim=$(get_conf sim); crop=$(get_conf crop); site=$(get_conf site); climate=$(get_conf climate); parameters=$(get_conf parameters); test -f \"$sim\" && test -f \"$crop\" && test -f \"$site\" && test -f \"$climate\" && test -d \"$parameters\" && test -f monica.hskon && echo ok || echo fail" contains "ok";
+
+	if(project_ok) {
+		report report_level.ok report_prefix_ok + "MONICA dataset valid";
+		return true;
+	}
+
+	report report_level.fail report_prefix_fail + "MONICA dataset invalid";
+	return false;
+}
+
+function check_target_config(): bool {
+	report report_level.info report_prefix_info + "Checking SOC target from monica.hskon";
+
+	if(data.target_search.target_value > 0 and data.target_search.tolerance > 0 and data.target_search.max_attempts > 0) {
+		report report_level.ok report_prefix_ok + "SOC target detected";
+		return true;
+	}
+
+	report report_level.fail report_prefix_fail + "Invalid SOC target";
+	return false;
+}
+
+function clean_output(): bool {
+	report report_level.info report_prefix_info + "Cleaning old output";
+
+	exec shell "root=$(awk -F '\"' '/root[[:space:]]*=/{print $2; exit}' monica.hconf); csv_dir=$(awk -F '\"' '/csv[[:space:]]*=/{print $2; exit}' monica.hconf); log_dir=$(awk -F '\"' '/log[[:space:]]*=/{print $2; exit}' monica.hconf); manifest_name=$(awk -F '\"' '/manifest[[:space:]]*=/{print $2; exit}' monica.hskon); summary_name=$(awk -F '\"' '/summary[[:space:]]*=/{print $2; exit}' monica.hskon); test -n \"$root\" || exit 1; test -n \"$csv_dir\" || exit 1; test -n \"$log_dir\" || exit 1; test -n \"$manifest_name\" || exit 1; test -n \"$summary_name\" || exit 1; rm -f \"$csv_dir\"/*.csv \"$log_dir\"/*.log \"$root\"/hsk_crop-adjust_*.json \"$root\"/hsk_site-adjust_*.json \"$root\"/hsk_climate-adjust_*.csv \"$root\"/\"$manifest_name\" \"$root\"/\"$summary_name\" 2>/dev/null || true" "|| exit 1";
+
+	report report_level.ok report_prefix_ok + "Old output cleaned";
+	return true;
+}
+
+function prepare_output(): bool {
+	report report_level.info report_prefix_info + "Preparing output";
+
+	exec shell "root=$(awk -F '\"' '/root[[:space:]]*=/{print $2; exit}' monica.hconf); csv_dir=$(awk -F '\"' '/csv[[:space:]]*=/{print $2; exit}' monica.hconf); log_dir=$(awk -F '\"' '/log[[:space:]]*=/{print $2; exit}' monica.hconf); test -n \"$root\" || exit 1; test -n \"$csv_dir\" || exit 1; test -n \"$log_dir\" || exit 1; mkdir -p \"$root\" \"$csv_dir\" \"$log_dir\"" "|| exit 1";
+
+	bind bool output_ok from "root=$(awk -F '\"' '/root[[:space:]]*=/{print $2; exit}' monica.hconf); csv_dir=$(awk -F '\"' '/csv[[:space:]]*=/{print $2; exit}' monica.hconf); log_dir=$(awk -F '\"' '/log[[:space:]]*=/{print $2; exit}' monica.hconf); test -d \"$root\" && test -d \"$csv_dir\" && test -d \"$log_dir\" && echo ok || echo fail" contains "ok";
+
+	if(output_ok) {
+		report report_level.ok report_prefix_ok + "Output ready";
+		return true;
+	}
+
+	report report_level.fail report_prefix_fail + "Output failed";
+	return false;
+}
+
+function run_auto_adjustment(): bool {
+	report report_level.info "";
+	report report_level.info report_prefix_info + "Running automatic SOC calibration from monica.hskon";
+
+	exec shell "set -e; get_conf(){ awk -v key=\"$1\" -F '\"' '$0 ~ key \"[[:space:]]*=\" {print $2; exit}' monica.hconf; }; 
+	get_text(){ awk -v key=\"$1\" -F '\"' '$0 ~ key \"[[:space:]]*=\" {print $2; exit}' monica.hskon; }; 
+	get_number(){ awk -v key=\"$1\" '$0 ~ key \"[[:space:]]*=\" {line=$0; sub(/.*=[[:space:]]*/,\"\",line); gsub(/[, ]/,\"\",line); print line; 
+	exit}' monica.hskon; }; get_list(){ awk -v key=\"$1\" '$0 ~ key {line=$0; sub(/.*\\[/,\"\",line); sub(/\\].*/,\"\",line); 
+	gsub(/\"/,\"\",line); gsub(/,/ ,\" \",line); print line; exit}' monica.hskon; }; 
+	root=$(get_conf root); csv_dir=$(get_conf csv); log_dir=$(get_conf log); sim=$(get_conf sim); 
+	crop=$(get_conf crop); 
+	site=$(get_conf site); 
+	climate=$(get_conf climate); 
+	parameters=$(get_conf parameters); 
+	monica_bin=$(get_conf monica_bin); 
+	manifest_name=$(get_text manifest); 
+	summary_name=$(get_text summary); 
+	target_date=$(get_text target_date); 
+	target_col=$(get_text target_column); 
+	target_unit=$(get_text target_unit); 
+	target_value=$(get_number target_value); 
+	tolerance=$(get_number tolerance); 
+	max_attempts=$(get_number max_attempts); 
+	residue_share_steps=$(get_list residue_share_steps); 
+	residue_destiny_steps=$(get_list residue_destiny_steps); 
+	tillage_depth_values=$(get_list tillage_depth_values); 
+	tillage_efficiency_values=$(get_list tillage_efficiency_values); 
+	fertilizer_depth_values=$(get_list fertilizer_depth_values); 
+	n_demand_values=$(get_list N_demand_values); 
+	irrigation_amount_values=$(get_list irrigation_amount_values); 
+	soc_factors=$(get_list soil_organic_carbon_factors); 
+	test -n \"$root\" || exit 1; test -n \"$csv_dir\" || exit 1; 
+	test -n \"$log_dir\" || exit 1; test -n \"$sim\" || exit 1; 
+	test -n \"$crop\" || exit 1; test -n \"$site\" || exit 1; 
+	test -n \"$climate\" || exit 1; test -n \"$parameters\" || exit 1; 
+	test -n \"$monica_bin\" || exit 1; test -n \"$manifest_name\" || exit 1; 
+	test -n \"$summary_name\" || exit 1; test -n \"$target_date\" || exit 1; 
+	test -n \"$target_col\" || exit 1; test -n \"$target_unit\" || exit 1; 
+	test -n \"$target_value\" || exit 1; test -n \"$tolerance\" || exit 1; 
+	test -n \"$max_attempts\" || exit 1; test -n \"$residue_share_steps\" || exit 1; 
+	test -n \"$residue_destiny_steps\" || exit 1; test -n \"$tillage_depth_values\" || exit 1; 
+	test -n \"$tillage_efficiency_values\" || exit 1; test -n \"$fertilizer_depth_values\" || exit 1; 
+	test -n \"$n_demand_values\" || exit 1; test -n \"$irrigation_amount_values\" || exit 1; 
+	test -n \"$soc_factors\" || exit 1;
+	mkdir -p \"$root\" \"$csv_dir\" \"$log_dir\"; manifest=\"$root/$manifest_name\"; 
+	summary=\"$root/$summary_name\"; 
+	printf 'attempt,target_date,target_column,target_unit,target_soc,actual_soc,delta,status,soil_soc_factor,residue_share,residue_destiny,tillage_depth_value,tillage_efficiency_value,fertilizer_depth_value,N_demand_value,irrigation_amount_value,crop_file,site_file,climate_file,csv_file,log_file\\n' > \"$manifest\"; 
+	best_abs=999999; 
+	best_attempt=0; 
+	best_actual=nan; 
+	best_delta=nan; 
+	best_soc_factor=1; 
+	best_residue_share=0; 
+	best_residue_destiny=keep; 
+	best_tillage_depth_value=0; 
+	best_tillage_efficiency_value=0; 
+	best_fertilizer_depth_value=0; 
+	best_n_demand_value=0; 
+	best_irrigation_amount_value=0; 
+	attempt=1; 
+	for soc_factor in $soc_factors; do for residue_destiny in $residue_destiny_steps; do for residue_share in $residue_share_steps; 
+	do for tillage_depth_value in $tillage_depth_values; do for tillage_efficiency_value in $tillage_efficiency_values; 
+	do for fertilizer_depth_value in $fertilizer_depth_values; do for n_demand_value in $n_demand_values; 
+	do for irrigation_amount_value in $irrigation_amount_values; 
+	do test \"$attempt\" -le \"$max_attempts\" || break 8; id=$(printf '%03d' \"$attempt\"); crop_out=\"$root/hsk_crop-adjust_${id}.json\"; 
+	site_out=\"$root/hsk_site-adjust_${id}.json\"; climate_out=\"$root/hsk_climate-adjust_${id}.csv\"; csv_out=\"$csv_dir/hsk_soc_${id}.csv\";
+	log_out=\"$log_dir/hsk_soc_${id}.log\"; 
+	awk -v sf=\"$soc_factor\" 'function clamp(v,minv,maxv){if(v<minv)v=minv;if(v>maxv)v=maxv;return v} {line=$0; if(line ~ /\"SoilOrganicCarbon\"[[:space:]]*:/){ if(match(line,/\\[[0-9.]+,[[:space:]]*\"%\"\\]/)){ raw=substr(line,RSTART+1,RLENGTH-6)+0; 
+	newv=clamp(raw*sf,0.01,5.00); sub(/\\[[0-9.]+,[[:space:]]*\"%\"\\]/,\"[\" sprintf(\"%.2f\",newv) \", \\\"%\\\"]\",line); } } print line}' \"$site\" > \"$site_out\"; 
+	cp -f \"$climate\" \"$climate_out\"; 
+	awk -v rs=\"$residue_share\" -v rd=\"$residue_destiny\" -v tdv=\"$tillage_depth_value\" -v tev=\"$tillage_efficiency_value\" -v fdv=\"$fertilizer_depth_value\" -v ndv=\"$n_demand_value\" -v iam=\"$irrigation_amount_value\" 'function clamp(v,minv,maxv){if(v<minv)v=minv;if(v>maxv)v=maxv;return v} function fmt(v){return sprintf(\"%.2f\",v)} function set_array_value(line,key,value,minv,maxv,out,rest,p,s,head){value=clamp(value,minv,maxv);out=\"\";rest=line;while((p=index(rest,key))>0){out=out substr(rest,1,p+length(key)-1);s=substr(rest,p+length(key));if(match(s,/[0-9]+([.][0-9]+)?/)==0){rest=s;continue}head=substr(s,1,RSTART-1);out=out head fmt(value);rest=substr(s,RSTART+RLENGTH)}return out rest} {line=$0; if(line ~ /\"type\"[[:space:]]*:[[:space:]]*\"Harvest\"/){kind=\"Harvest\"} if(line ~ /\"type\"[[:space:]]*:[[:space:]]*\"Tillage\"/){kind=\"Tillage\"} if(line ~ /\"type\"[[:space:]]*:[[:space:]]*\"NDemandFertilization\"/){kind=\"NDemandFertilization\"} if(line ~ /\"type\"[[:space:]]*:[[:space:]]*\"Irrigation\"/){kind=\"Irrigation\"} if(kind==\"Harvest\" && line ~ /\"residue-incorporation-share\"/){ gsub(/\"residue-incorporation-share\"[[:space:]]*:[[:space:]]*[0-9.]+/, \"\\\"residue-incorporation-share\\\": \" fmt(rs), line) } if(kind==\"Harvest\" && rd==\"incorporate\" && line ~ /\"CropResidueDestiny\"/){ gsub(/\"CropResidueDestiny\"[[:space:]]*:[[:space:]]*\"remove\"/, \"\\\"CropResidueDestiny\\\": \\\"incorporate\\\"\", line) } if(kind==\"Tillage\" && line ~ /\"depth\"[[:space:]]*:/){ line=set_array_value(line,\"\\\"depth\\\": [\",tdv,0.01,0.70) } if(kind==\"Tillage\" && line ~ /\"efficiency\"[[:space:]]*:/){ line=set_array_value(line,\"\\\"efficiency\\\": \",tev,0.10,1.50) } if(kind==\"NDemandFertilization\" && line ~ /\"N-demand\"[[:space:]]*:/){ line=set_array_value(line,\"\\\"N-demand\\\": [\",ndv,0,400) } if(kind==\"NDemandFertilization\" && line ~ /\"depth\"[[:space:]]*:/){ line=set_array_value(line,\"\\\"depth\\\": [\",fdv,0.01,0.70) } if(kind==\"Irrigation\" && line ~ /\"amount\"[[:space:]]*:/){ line=set_array_value(line,\"\\\"amount\\\": [\",iam,0,400) } print line; if(line ~ /^[[:space:]]*}[,]?[[:space:]]*$/){kind=\"\"} }' \"$crop\" > \"$crop_out\"; MONICA_PARAMETERS=\"$parameters\" \"$monica_bin\" -c \"$crop_out\" -s \"$site_out\" -w \"$climate_out\" -o \"$csv_out\" \"$sim\" > \"$log_out\" 2>&1 || true; if ! test -s \"$csv_out\"; then status=CSV_MISSING; actual=nan; delta=nan; delta_abs=999999; else extract=$(awk -v want_date=\"$target_date\" -v want_col=\"$target_col\" 'function trim(x){gsub(/^[[:space:]]+|[[:space:]]+$/,\"\",x);gsub(/^\"|\"$/,\"\",x);return x} BEGIN{header=0;c=0;dc=0;found_col=0;found_date=0} {line=$0;delim=(index(line,\";\")>0?\";\":\",\");if(header==0){if(line !~ /^Date[;,]/) next;n=split(line,a,delim);for(i=1;i<=n;i++){name=trim(a[i]);if(name==want_col){c=i;found_col=1}if(name==\"Date\"){dc=i}}header=1;next} if(line ~ /^\\[\\]/) next;n=split(line,a,delim);row_date=trim(a[dc]);if(row_date==want_date){found_date=1;if(c>0){print \"OK,\" trim(a[c]);exit}}} END{if(found_col==0)print \"COLUMN_MISSING,nan\";else if(found_date==0)print \"DATE_MISSING,nan\"}' \"$csv_out\"); extract_status=$(echo \"$extract\" | awk -F, '{print $1}'); actual=$(echo \"$extract\" | awk -F, '{print $2}'); test -n \"$actual\" || actual=nan; delta=$(awk -v a=\"$actual\" -v t=\"$target_value\" 'BEGIN{if(a+0==a)printf \"%.10f\",a-t;else print \"nan\"}'); delta_abs=$(awk -v d=\"$delta\" 'BEGIN{if(d+0==d){if(d<0)d=-d;printf \"%.10f\",d}else print \"999999\"}'); status=FAIL; if test \"$extract_status\" != \"OK\"; then status=\"$extract_status\"; else awk -v d=\"$delta_abs\" -v tol=\"$tolerance\" 'BEGIN{exit !(d<=tol)}' && status=OK || status=FAIL; fi; fi; printf '%s,%s,\"%s\",\"%s\",%.10f,%s,%s,%s,%.2f,%.2f,%s,%.2f,%.2f,%.2f,%.2f,%.2f,%s,%s,%s,%s,%s\\n' \"$id\" \"$target_date\" \"$target_col\" \"$target_unit\" \"$target_value\" \"$actual\" \"$delta\" \"$status\" \"$soc_factor\" \"$residue_share\" \"$residue_destiny\" \"$tillage_depth_value\" \"$tillage_efficiency_value\" \"$fertilizer_depth_value\" \"$n_demand_value\" \"$irrigation_amount_value\" \"$crop_out\" \"$site_out\" \"$climate_out\" \"$csv_out\" \"$log_out\" >> \"$manifest\"; echo \"[AUTO] attempt=$id actual=$actual delta=$delta status=$status soil_soc=$soc_factor residue=$residue_share destiny=$residue_destiny tillage_depth=$tillage_depth_value tillage_efficiency=$tillage_efficiency_value fertilizer_depth=$fertilizer_depth_value N_demand=$n_demand_value irrigation_amount=$irrigation_amount_value\"; improved=$(awk -v d=\"$delta_abs\" -v b=\"$best_abs\" 'BEGIN{if(d<b)print \"yes\";else print \"no\"}'); if test \"$improved\" = \"yes\"; then best_abs=\"$delta_abs\"; best_attempt=\"$attempt\"; best_actual=\"$actual\"; best_delta=\"$delta\"; best_soc_factor=\"$soc_factor\"; best_residue_share=\"$residue_share\"; best_residue_destiny=\"$residue_destiny\"; best_tillage_depth_value=\"$tillage_depth_value\"; best_tillage_efficiency_value=\"$tillage_efficiency_value\"; best_fertilizer_depth_value=\"$fertilizer_depth_value\"; best_n_demand_value=\"$n_demand_value\"; best_irrigation_amount_value=\"$irrigation_amount_value\"; fi; test \"$status\" = \"OK\" && break 8; attempt=$((attempt+1)); done; done; done; done; done; done; done; done; echo \"[BEST] attempt=$best_attempt actual=$best_actual delta=$best_delta target=$target_value target_date=$target_date column=$target_col unit=$target_unit soil_soc=$best_soc_factor residue=$best_residue_share destiny=$best_residue_destiny tillage_depth=$best_tillage_depth_value tillage_efficiency=$best_tillage_efficiency_value fertilizer_depth=$best_fertilizer_depth_value N_demand=$best_n_demand_value irrigation_amount=$best_irrigation_amount_value\" > \"$summary\"" "|| exit 1";
+
+	bind bool auto_ok from "root=$(awk -F '\"' '/root[[:space:]]*=/{print $2; exit}' monica.hconf); manifest_name=$(awk -F '\"' '/manifest[[:space:]]*=/{print $2; exit}' monica.hskon); test -s \"$root/$manifest_name\" && echo ok || echo fail" contains "ok";
+
+	if(auto_ok) {
+		report report_level.ok report_prefix_ok + "SOC auto adjustment loop completed";
+		return true;
+	}
+
+	report report_level.fail report_prefix_fail + "SOC auto adjustment failed";
+	return false;
+}
+
+function show_summary(): bool {
+	report report_level.info "";
+	report report_level.info "[SUMMARY] SOC calibration";
+
+	bind string summary_line from "root=$(awk -F '\"' '/root[[:space:]]*=/{print $2; exit}' monica.hconf); summary_name=$(awk -F '\"' '/summary[[:space:]]*=/{print $2; exit}' monica.hskon); cat \"$root/$summary_name\" 2>/dev/null || echo '[BEST] missing'" contains "[BEST]";
+	report report_level.info summary_line;
+
+	bind string last_rows from "root=$(awk -F '\"' '/root[[:space:]]*=/{print $2; exit}' monica.hconf); manifest_name=$(awk -F '\"' '/manifest[[:space:]]*=/{print $2; exit}' monica.hskon); tail -n 8 \"$root/$manifest_name\" 2>/dev/null" contains ",";
+	report report_level.info last_rows;
+	return true;
+}
+
+class MonicaGuard {
+	public function check_all(): bool {
+		if(not check_monica()) {
+			return false;
+		}
+		if(not check_project()) {
+			return false;
+		}
+		if(not check_target_config()) {
+			return false;
+		}
+		return true;
+	}
+}
+
+class MonicaApp {
+	public function execute(): bool {
+		MonicaGuard guard = new MonicaGuard();
+
+		report report_level.info "State       : checking";
+		if(not guard.check_all()) {
+			report report_level.fail report_prefix_fail + "MONICA runtime aborted";
+			return false;
+		}
+
+		report report_level.info "State       : preparing";
+		clean_output();
+		if(not prepare_output()) {
+			report report_level.fail report_prefix_fail + "MONICA output preparation failed";
+			return false;
+		}
+
+		report report_level.info "State       : running";
+		if(not run_auto_adjustment()) {
+			report report_level.fail report_prefix_fail + "MONICA SOC auto adjustment failed";
+			return false;
+		}
+
+		report report_level.info "State       : finished";
+		show_summary();
+		report report_level.ok report_prefix_ok + "MONICA SOC calibration finished clean";
+		return true;
+	}
+}
+
+system monica {
+	unit command soc_auto_adjust {
+		command run {
+			load "monica.hconf" into config;
+			load "monica.hskon" into data;
+
+			show_header();
+			show_dataset();
+
+			report report_level.info "Mode        : " + config.monica.mode;
+			report report_level.info "Output root : " + config.output.root;
+			report report_level.info "Target date : " + data.target_search.target_date;
+			report report_level.info "Target col  : " + data.target_search.target_column;
+			report report_level.info "Target SOC  : " + data.target_search.target_value;
+			report report_level.info "Tolerance   : " + data.target_search.tolerance;
+			report report_level.info "";
+
+			MonicaApp app = new MonicaApp();
+			app.execute();
+
+			show_line();
+		}
+	}
+}

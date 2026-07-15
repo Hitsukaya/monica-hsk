@@ -1,0 +1,25 @@
+monica {
+	mode = "soc_auto_adjust";
+}
+
+runtime {
+	monica_bin = "./monica-run";
+}
+
+input {
+	parameters = "parameters";
+}
+
+output {
+	dir = "hsk_out_files";
+	csv = "hsk_out_files/csv";
+	log = "hsk_out_files/log";
+	manifest = "soc_calibration_manifest.csv";
+	summary = "soc_calibration_summary.txt";
+	soc_targets = "soc_targets_report.csv";
+	summary_soc_targets = "soc_summary.csv";
+}
+
+multi_run {
+	root = "dataset-monica";
+}

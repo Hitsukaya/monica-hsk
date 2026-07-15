@@ -1,0 +1,32 @@
+metadata app_info {
+	title "MONICA SOC Multi Folder Auto Adjustment Runtime"
+	description "HSK MONICA multi-folder calibration with original SOC manifest columns"
+	version "1.8.1-month-day-no-lines"
+	author "Hitsukaya"
+}
+
+include "includes/monica_types.hsk";
+include "includes/monica_checks.hsk";
+include "includes/monica_output.hsk";
+include "includes/monica_auto_adjust.hsk";
+include "includes/monica_app.hsk";
+
+system monica {
+	unit command soc_auto_adjust {
+		command run {
+			load "monica_multi.hconf" into config;
+			load "monica_multiple.hskon" into data;
+			show_header();
+			show_dataset();
+			report report_level.info "Mode        : " + config.monica.mode;
+			report report_level.info "Target date : " + data.target_search.target_month_day;
+			report report_level.info "Target col  : " + data.target_search.target_column;
+			report report_level.info "Targets     : per experiment from soc_targets";
+			report report_level.info "Tolerance   : " + data.target_search.tolerance;
+			report report_level.info "";
+			MonicaApp app = new MonicaApp();
+			app.execute();
+			show_line();
+		}
+	}
+}

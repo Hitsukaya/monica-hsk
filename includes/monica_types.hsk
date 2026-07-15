@@ -1,0 +1,74 @@
+define report_prefix_ok = "[ OK ] ";
+define report_prefix_warn = "[WARN] ";
+define report_prefix_fail = "[FAIL] ";
+define report_prefix_info = "[INFO] ";
+
+struct MonicaDataset {
+	string dataset_root;
+	string parameters;
+	string monica_bin;
+	string output_dir;
+	string csv_dir;
+	string log_dir;
+}
+
+struct SocTarget {
+	string target_date;
+	string target_month_day;
+	string target_column;
+	string target_unit;
+	double target_value;
+	double tolerance;
+	int max_attempts;
+}
+
+struct AdjustmentFactors {
+	double soil_soc_factor;
+	double residue_share;
+	string residue_destiny;
+	double tillage_depth_value;
+	double tillage_efficiency_value;
+	double fertilizer_depth_value;
+	double n_demand_value;
+	double irrigation_amount_value;
+}
+
+struct CalibrationAttempt {
+	int id;
+	string project_dir;
+	string prefix;
+	string climate_source;
+	double actual_soc;
+	double delta;
+	string status;
+	string crop_file;
+	string site_file;
+	string climate_file;
+	string csv_file;
+	string log_file;
+}
+
+enum calibration_result {
+	pending = 0,
+	ok = 1,
+	fail = 2,
+	monica_fail = 3,
+	csv_missing = 4,
+	date_missing = 5,
+	column_missing = 6
+}
+
+enum calibration_state {
+	created = 0,
+	checking = 1,
+	preparing = 2,
+	running = 3,
+	finished = 4
+}
+
+enum report_level {
+	ok = 0,
+	warn = 1,
+	fail = 2,
+	info = 3
+}

@@ -1,0 +1,21 @@
+monica {
+	mode = "soc_auto_adjust";
+}
+
+runtime {
+	monica_bin = "./monica-run";
+}
+
+input {
+	sim = "SAI_pc2_y_sim.json";
+	crop = "SAI_pc2_y_crop.json";
+	site = "SAI_pc2_y_site.json";
+	climate = "climate_SND_2005.csv";
+	parameters = "parameters";
+}
+
+output {
+	root = "hsk_out_files";
+	csv = "hsk_out_files/csv";
+	log = "hsk_out_files/log";
+}

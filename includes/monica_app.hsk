@@ -1,0 +1,54 @@
+class MonicaGuard {
+	public function check_all(): bool {
+		if(not check_monica()) {
+			return false;
+		}
+
+		if(not check_project()) {
+			return false;
+		}
+
+		if(not check_target_config()) {
+			return false;
+		}
+
+		return true;
+	}
+}
+
+class MonicaApp {
+	public function execute(): bool {
+		MonicaGuard guard = new MonicaGuard();
+
+		report report_level.info "State: checking";
+
+		if(not guard.check_all()) {
+			report report_level.fail report_prefix_fail + "MONICA runtime aborted";
+			return false;
+		}
+
+		report report_level.info "State: preparing";
+
+		clean_output();
+
+		if(not prepare_output()) {
+			report report_level.fail report_prefix_fail + "MONICA output preparation failed";
+			return false;
+		}
+
+		report report_level.info "State: running";
+
+		if(not run_auto_adjustment()) {
+			report report_level.fail report_prefix_fail + "MONICA SOC multi auto adjustment failed";
+			return false;
+		}
+
+		report report_level.info "State: finished";
+
+		show_summary();
+
+		report report_level.ok report_prefix_ok + "MONICA SOC multi calibration finished clean";
+
+		return true;
+	}
+}

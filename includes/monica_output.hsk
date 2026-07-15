@@ -1,0 +1,91 @@
+function clean_output(): bool {
+	report report_level.info report_prefix_info + "Cleaning old output";
+
+	exec shell "
+	set -e
+
+	get_conf_sec() {
+		sec=\"$1\"
+		key=\"$2\"
+
+		sed -n \"/^[[:space:]]*$sec[[:space:]]*{/,/}/p\" monica_multi.hconf | awk -v key=\"$key\" -F '\"' '
+			$0 ~ key \"[[:space:]]*=\" {
+				print $2
+				exit
+			}
+		'
+	}
+
+	out_dir=$(get_conf_sec output dir)
+	csv_dir=$(get_conf_sec output csv)
+	log_dir=$(get_conf_sec output log)
+	manifest_name=$(get_conf_sec output manifest)
+	summary_name=$(get_conf_sec output summary)
+	soc_targets_name=$(get_conf_sec output soc_targets)
+	soc_summary_name=$(get_conf_sec output soc_summary)
+
+	if test -z \"$soc_summary_name\"; then
+		soc_summary_name=$(get_conf_sec output summary_soc_targets)
+	fi
+
+	if test -z \"$out_dir\"; then echo \"[FAIL] output.dir missing in monica_multi.hconf\"; exit 1; fi
+	if test -z \"$csv_dir\"; then echo \"[FAIL] output.csv missing in monica_multi.hconf\"; exit 1; fi
+	if test -z \"$log_dir\"; then echo \"[FAIL] output.log missing in monica_multi.hconf\"; exit 1; fi
+	if test -z \"$manifest_name\"; then echo \"[FAIL] output.manifest missing in monica_multi.hconf\"; exit 1; fi
+	if test -z \"$summary_name\"; then echo \"[FAIL] output.summary missing in monica_multi.hconf\"; exit 1; fi
+
+	if test -z \"$soc_targets_name\"; then soc_targets_name=\"soc_targets_report.csv\"; fi
+	if test -z \"$soc_summary_name\"; then soc_summary_name=\"soc_summary.csv\"; fi
+
+	mkdir -p \"$out_dir\" \"$csv_dir\" \"$log_dir\"
+
+	set +e
+	chmod -R u+rw \"$out_dir\" 2>/dev/null
+	rm -f \"$csv_dir\"/*.csv 2>/dev/null
+	rm -f \"$log_dir\"/*.log 2>/dev/null
+	rm -f \"$out_dir\"/hsk_crop-adjust_*.json 2>/dev/null
+	rm -f \"$out_dir\"/hsk_site-adjust_*.json 2>/dev/null
+	rm -f \"$out_dir\"/hsk_climate-adjust_*.csv 2>/dev/null
+	rm -f \"$out_dir\"/\"$manifest_name\" 2>/dev/null
+	rm -f \"$out_dir\"/\"$summary_name\" 2>/dev/null
+	rm -f \"$out_dir\"/\"$soc_targets_name\" 2>/dev/null
+	rm -f \"$out_dir\"/\"$soc_summary_name\" 2>/dev/null
+	set -e
+	" "run";
+
+	report report_level.ok report_prefix_ok + "Old output cleaned";
+	return true;
+}
+
+function prepare_output(): bool {
+	report report_level.info report_prefix_info + "Preparing output";
+
+	exec shell "
+	set -e
+
+	get_conf_sec() {
+		sec=\"$1\"
+		key=\"$2\"
+
+		sed -n \"/^[[:space:]]*$sec[[:space:]]*{/,/}/p\" monica_multi.hconf | awk -v key=\"$key\" -F '\"' '
+			$0 ~ key \"[[:space:]]*=\" {
+				print $2
+				exit
+			}
+		'
+	}
+
+	out_dir=$(get_conf_sec output dir)
+	csv_dir=$(get_conf_sec output csv)
+	log_dir=$(get_conf_sec output log)
+
+	if test -z \"$out_dir\"; then echo \"[FAIL] output.dir missing in monica_multi.hconf\"; exit 1; fi
+	if test -z \"$csv_dir\"; then echo \"[FAIL] output.csv missing in monica_multi.hconf\"; exit 1; fi
+	if test -z \"$log_dir\"; then echo \"[FAIL] output.log missing in monica_multi.hconf\"; exit 1; fi
+
+	mkdir -p \"$out_dir\" \"$csv_dir\" \"$log_dir\"
+	" "run";
+
+	report report_level.ok report_prefix_ok + "Output ready";
+	return true;
+}

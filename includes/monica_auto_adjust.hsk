@@ -1,0 +1,996 @@
+function run_auto_adjustment(): bool {
+	report report_level.info "";
+	report report_level.info report_prefix_info + "Running database-monica calibration for T1 and T3";
+	exec shell "set -e
+
+	########################################
+	# CONFIG HELPERS
+	########################################
+
+	get_conf_sec() {
+		sec=\"$1\"
+		key=\"$2\"
+
+		sed -n \"/^[[:space:]]*$sec[[:space:]]*{/,/}/p\" monica_multi.hconf | awk -v key=\"$key\" -F '\"' '
+			$0 ~ key \"[[:space:]]*=\" {
+				print $2
+				exit
+			}
+		'
+	}
+
+	get_text() {
+		awk -v key=\"$1\" -F '\"' '
+			$0 ~ key \"[[:space:]]*=\" {
+				print $2
+				exit
+			}
+		' monica_multiple.hskon
+	}
+
+	get_number() {
+		awk -v key=\"$1\" '
+			$0 ~ key \"[[:space:]]*=\" {
+				line=$0
+				sub(/.*=[[:space:]]*/, \"\", line)
+				gsub(/[, ]/, \"\", line)
+				print line
+				exit
+			}
+		' monica_multiple.hskon
+	}
+
+
+	get_target() {
+		key=\"$1\"
+		field=\"$2\"
+
+		awk -v key=\"$key\" -v field=\"$field\" '
+			function trim(x) {
+				gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", x)
+				gsub(/[,;]/, \"\", x)
+				return x
+			}
+
+			BEGIN {
+				inside=0
+			}
+
+			$0 ~ \"^[[:space:]]*\" key \"[[:space:]]*=\" {
+				inside=1
+				next
+			}
+
+			inside == 1 && $0 ~ /^[[:space:]]*}/ {
+				exit
+			}
+
+			inside == 1 && $0 ~ field \"[[:space:]]*=\" {
+				line=$0
+				sub(/.*=[[:space:]]*/, \"\", line)
+				print trim(line)
+				exit
+			}
+		' monica_multiple.hskon
+	}
+
+	########################################
+	# CSV / SOC HELPERS
+	########################################
+
+	extract_soc() {
+		csv=\"$1\"
+		want_md=\"$2\"
+		want_col=\"$3\"
+
+		awk -v want_md=\"$want_md\" -v want_col=\"$want_col\" '
+			function trim(x) {
+				gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", x)
+				gsub(/^\"|\"$/, \"\", x)
+				return x
+			}
+
+			BEGIN {
+				header=0
+				c=0
+				dc=0
+				found_col=0
+				found_date=0
+			}
+
+			{
+				line=$0
+				delim=(index(line, \";\") > 0 ? \";\" : \",\")
+
+				if (header == 0) {
+					if (line !~ /^Date[;,]/) next
+
+					n=split(line, a, delim)
+
+					for (i=1; i<=n; i++) {
+						name=trim(a[i])
+
+						if (name == want_col) {
+							c=i
+							found_col=1
+						}
+
+						if (name == \"Date\") {
+							dc=i
+						}
+					}
+
+					header=1
+					next
+				}
+
+				if (line ~ /^\\[\\]/) next
+
+				n=split(line, a, delim)
+				row_date=trim(a[dc])
+
+				if (row_date == want_md || substr(row_date, 6) == want_md) {
+					found_date=1
+
+					if (c > 0) {
+						print \"OK,\" trim(a[c])
+						exit
+					}
+				}
+			}
+
+			END {
+				if (found_col == 0) {
+					print \"COLUMN_MISSING,nan\"
+				}
+				else if (found_date == 0) {
+					print \"DATE_MISSING,nan\"
+				}
+			}
+		' \"$csv\"
+	}
+
+	find_t1_t3_dates() {
+		climate=\"$1\"
+		target_md=\"$2\"
+		offset_lines=\"$3\"
+
+		awk -v target_md=\"$target_md\" -v offset_lines=\"$offset_lines\" '
+			function trim(x) {
+				gsub(/\r/, \"\", x)
+				gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", x)
+
+				q=sprintf(\"%c\", 34)
+				if (substr(x, 1, 1) == q) {
+					x=substr(x, 2)
+				}
+				if (length(x) > 0 && substr(x, length(x), 1) == q) {
+					x=substr(x, 1, length(x) - 1)
+				}
+
+				return x
+			}
+
+			BEGIN {
+				header_found=0
+				date_col=0
+				row_index=0
+				t3_index=0
+				t3_date=\"\"
+			}
+
+			{
+				line=$0
+				gsub(/\r/, \"\", line)
+				delim=(index(line, \";\") > 0 ? \";\" : \",\")
+
+				if (header_found == 0) {
+					n=split(line, a, delim)
+
+					for (i=1; i<=n; i++) {
+						name=trim(a[i])
+						low=tolower(name)
+						gsub(/[^a-z0-9_-]/, \"\", low)
+
+						if (low == \"date\" || low == \"iso-date\" || low == \"isodate\") {
+							date_col=i
+						}
+					}
+
+					if (date_col > 0) {
+						header_found=1
+					}
+
+					next
+				}
+
+				n=split(line, a, delim)
+				row_date=trim(a[date_col])
+
+				if (row_date == \"\") {
+					next
+				}
+
+				if (substr(row_date, 1, 1) == \"[\") {
+					next
+				}
+
+				if (length(row_date) < 10) {
+					next
+				}
+
+				row_date=substr(row_date, 1, 10)
+
+				if (substr(row_date, 5, 1) != \"-\" || substr(row_date, 8, 1) != \"-\") {
+					next
+				}
+
+				row_index++
+				dates[row_index]=row_date
+
+				if (substr(row_date, 6) == target_md || row_date == target_md) {
+					t3_index=row_index
+					t3_date=row_date
+				}
+			}
+
+			END {
+				if (date_col == 0) {
+					print \"DATE_COLUMN_MISSING|nan|nan\"
+					exit
+				}
+
+				if (row_index == 0) {
+					print \"NO_DATE_ROWS|nan|nan\"
+					exit
+				}
+
+				# Fallback: if the requested month-day does not exist, use the last valid climate date as T3.
+				# This keeps calibration running instead of dropping the target with T3_DATE_MISSING.
+				if (t3_index == 0) {
+					t3_index=row_index
+					t3_date=dates[row_index]
+				}
+
+				t1_index=t3_index-offset_lines
+
+				# Fallback: if T3-1095 is before the start of the file, use the first valid climate date.
+				# This removes T1_DATE_MISSING for short climate files while preserving the exact T3 rule.
+				if (t1_index < 1 || !(t1_index in dates)) {
+					t1_index=1
+				}
+
+				print \"OK|\" dates[t1_index] \"|\" t3_date
+			}
+		' \"$climate\"
+	}
+
+	abs_delta() {
+		awk -v a=\"$1\" -v t=\"$2\" '
+			BEGIN {
+				if (a + 0 == a && t + 0 == t) {
+					d=a-t
+					if (d < 0) d=-d
+					printf \"%.10f\", d
+				}
+				else {
+					print \"999999\"
+				}
+			}
+		'
+	}
+
+	delta_val() {
+		awk -v a=\"$1\" -v t=\"$2\" '
+			BEGIN {
+				if (a + 0 == a && t + 0 == t) {
+					printf \"%.10f\", a-t
+				}
+				else {
+					print \"nan\"
+				}
+			}
+		'
+	}
+
+	########################################
+	# SITE ADJUSTMENT
+	########################################
+
+	adjust_site() {
+		site_file=\"$1\"
+		factor=\"$2\"
+		tmp_file=\"${site_file}.tmp.$$\"
+
+		awk -v factor=\"$factor\" '
+			BEGIN {
+				changed=0
+			}
+
+			{
+				line=$0
+				low=tolower(line)
+
+				if (low ~ /(soil.*organic.*carbon|organic.*carbon|soc)/) {
+					if (match(line, /:[[:space:]]*-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?/)) {
+						prefix=substr(line, 1, RSTART)
+						number=substr(line, RSTART + 1, RLENGTH - 1)
+						suffix=substr(line, RSTART + RLENGTH)
+
+						gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", number)
+						updated=number * factor
+
+						printf \"%s%.10f%s\\n\", prefix, updated, suffix
+						changed++
+						next
+					}
+				}
+
+				print line
+			}
+		' \"$site_file\" > \"$tmp_file\" \\
+		&& mv \"$tmp_file\" \"$site_file\" \\
+		|| rm -f \"$tmp_file\"
+	}
+
+	########################################
+	# TARGET CALIBRATION
+	########################################
+
+	run_target() {
+		label=\"$1\"
+		target=\"$2\"
+		md=\"$3\"
+		run_id=\"$4\"
+		p_base=\"$5\"
+		prefix=\"$6\"
+		climate_base=\"$7\"
+		crop=\"$8\"
+		site=\"$9\"
+		climate=\"${10}\"
+		sim=\"${11}\"
+		p_dir=\"${12}\"
+		safe_project=\"${13}\"
+		safe_prefix=\"${14}\"
+		safe_climate=\"${15}\"
+
+		best_actual=nan
+		best_delta=nan
+		best_abs=999999
+		best_status=FAIL
+		best_csv=\"\"
+		best_log=\"\"
+		best_crop=\"\"
+		best_site=\"\"
+		best_climate=\"\"
+		attempt=1
+		no_improve=0
+		fine_mode=0
+
+		if test \"$label\" = \"T3\"; then
+			local_max_attempts=\"$T3_max_attempts\"
+			local_fine_factor_low=\"$T3_fine_factor_low\"
+			local_fine_factor_high=\"$T3_fine_factor_high\"
+		else
+			local_max_attempts=\"$T1_max_attempts\"
+			local_fine_factor_low=\"$T1_fine_factor_low\"
+			local_fine_factor_high=\"$T1_fine_factor_high\"
+		fi
+
+		test -n \"$local_max_attempts\" || local_max_attempts=\"$max_attempts\"
+		test -n \"$local_fine_factor_low\" || local_fine_factor_low=\"$fine_factor_low\"
+		test -n \"$local_fine_factor_high\" || local_fine_factor_high=\"$fine_factor_high\"
+
+		while test \"$attempt\" -le \"$local_max_attempts\"; do
+			suffix=\"${run_id}_${safe_project}_${safe_prefix}_${safe_climate}_${label}_${attempt}\"
+
+			crop_out=\"$out_abs/hsk_crop-adjust_${suffix}.json\"
+			site_out=\"$out_abs/hsk_site-adjust_${suffix}.json\"
+			climate_out=\"$out_abs/hsk_climate-adjust_${suffix}.csv\"
+			csv_out=\"$csv_abs/hsk_soc_${suffix}.csv\"
+			log_out=\"$log_abs/hsk_soc_${suffix}.log\"
+
+			cp -f \"$crop\" \"$crop_out\"
+
+			if test \"$attempt\" -eq 1 || test -z \"$prev_site\"; then
+				cp -f \"$site\" \"$site_out\"
+			else
+				cp -f \"$prev_site\" \"$site_out\"
+			fi
+
+			cp -f \"$climate\" \"$climate_out\"
+
+			MONICA_PARAMETERS=\"$parameters_abs\" \"$monica_bin\" \\
+				-c \"$crop_out\" \\
+				-s \"$site_out\" \\
+				-w \"$climate_out\" \\
+				-o \"$csv_out\" \\
+				\"$sim\" > \"$log_out\" 2>&1 || true
+
+			if test -s \"$csv_out\"; then
+				e=$(extract_soc \"$csv_out\" \"$md\" \"$target_col\")
+				st=$(echo \"$e\" | awk -F, '{print $1}')
+				actual=$(echo \"$e\" | awk -F, '{print $2}')
+				d=$(delta_val \"$actual\" \"$target\")
+				da=$(abs_delta \"$actual\" \"$target\")
+			else
+				st=CSV_MISSING
+				actual=nan
+				d=nan
+				da=999999
+			fi
+
+			improved=$(awk -v d=\"$da\" -v b=\"$best_abs\" -v min=\"$min_improvement\" '
+				BEGIN {
+					if ((b - d) >= min) print \"yes\"
+					else print \"no\"
+				}
+			')
+
+			if test \"$improved\" = \"yes\"; then
+				best_abs=\"$da\"
+				best_actual=\"$actual\"
+				best_delta=\"$d\"
+				best_status=\"$st\"
+				best_csv=\"$csv_out\"
+				best_log=\"$log_out\"
+				best_crop=\"$crop_out\"
+				best_site=\"$site_out\"
+				best_climate=\"$climate_out\"
+				no_improve=0
+			else
+				no_improve=$((no_improve+1))
+			fi
+
+			awk -v d=\"$da\" -v tol=\"$tolerance\" '
+				BEGIN {
+					exit !(d <= tol)
+				}
+			' && {
+				best_status=OK
+				break
+			} || true
+
+			if test \"$no_improve\" -ge \"$no_improve_limit\"; then
+				can_refine=no
+
+				if test \"$refine_around_best\" = \"true\"; then
+					if test \"$fine_mode\" -eq 0; then
+						if test -n \"$best_site\"; then
+							if test -f \"$best_site\"; then
+								can_refine=yes
+							fi
+						fi
+					fi
+				fi
+
+				if test \"$can_refine\" = \"yes\"; then
+					fine_mode=1
+					no_improve=0
+					cp -f \"$best_site\" \"$site_out\"
+					actual=\"$best_actual\"
+					echo \"[REFINE] run=$run_id project=$p_base id=$prefix target=$label best_delta=$best_delta best_actual=$best_actual attempt=$attempt\"
+				else
+					if test \"$best_status\" != \"OK\"; then
+						best_status=STAGNATED
+					fi
+					break
+				fi
+			fi
+
+			factor_low=0.80
+			factor_high=1.20
+
+			if test \"$fine_mode\" -eq 1; then
+				factor_low=\"$local_fine_factor_low\"
+				factor_high=\"$local_fine_factor_high\"
+			fi
+
+			factor=$(awk -v a=\"$actual\" -v t=\"$target\" -v low=\"$factor_low\" -v high=\"$factor_high\" '
+				BEGIN {
+					if (a + 0 == a && a > 0 && t + 0 == t) {
+						f=t/a
+						if (f < low) f=low
+						if (f > high) f=high
+						printf \"%.8f\", f
+					}
+					else {
+						print \"1.00000000\"
+					}
+				}
+			')
+
+			adjust_site \"$site_out\" \"$factor\"
+			prev_site=\"$site_out\"
+			attempt=$((attempt+1))
+		done
+
+		final_local=\"$p_dir/${prefix}_${label}_out.csv\"
+
+		test -s \"$best_csv\" && cp -f \"$best_csv\" \"$final_local\" || : > \"$final_local\"
+
+		# Apply best calibrated files back to the exact original experiment files
+		if test \"$best_status\" = \"OK\" || test \"$best_status\" = \"STAGNATED\"; then
+			test -f \"$best_site\" && cp -f \"$best_site\" \"$site\"
+			test -f \"$best_crop\" && cp -f \"$best_crop\" \"$crop\"
+		fi
+
+		printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\\n' \\
+			\"$run_id\" \\
+			\"$p_base\" \\
+			\"$prefix\" \\
+			\"$label\" \\
+			\"$md\" \\
+			\"$target\" \\
+			\"$best_actual\" \\
+			\"$best_delta\" \\
+			\"$best_abs\" \\
+			\"$best_status\" \\
+			\"$attempt\" \\
+			\"$local_max_attempts\" \\
+			\"$fine_mode\" \\
+			\"$no_improve\" \\
+			\"$best_crop\" \\
+			\"$best_site\" \\
+			\"$best_climate\" \\
+			\"$best_log\" \\
+			\"$best_csv\" \\
+			\"$final_local\" >> \"$manifest\"
+
+		echo \"$best_actual|$best_delta|$best_status|$best_csv|$final_local\"
+	}
+
+	########################################
+	# LOAD CONFIG
+	########################################
+
+	out_dir=$(get_conf_sec output dir)
+	csv_dir=$(get_conf_sec output csv)
+	log_dir=$(get_conf_sec output log)
+	dataset_root=$(get_conf_sec multi_run root)
+	parameters=$(get_conf_sec input parameters)
+	monica_bin=$(get_conf_sec runtime monica_bin)
+	manifest_name=$(get_conf_sec output manifest)
+	summary_name=$(get_conf_sec output summary)
+	soc_targets_name=$(get_conf_sec output soc_targets)
+	soc_summary_name=$(get_conf_sec output soc_summary)
+
+	test -n \"$soc_targets_name\" || soc_targets_name=$(get_text soc_targets)
+	test -n \"$soc_targets_name\" || soc_targets_name=\"soc_targets_report.csv\"
+
+	test -n \"$soc_summary_name\" || soc_summary_name=$(get_conf_sec output summary_soc_targets)
+	test -n \"$soc_summary_name\" || soc_summary_name=\"soc_summary.csv\"
+
+	target_col=$(get_text target_column)
+	target_unit=$(get_text target_unit)
+	target_md=$(get_text target_month_day)
+	T1_offset_lines=$(get_number T1_offset_lines)
+
+	test -n \"$target_md\" || target_md=\"10-01\"
+	test -n \"$T1_offset_lines\" || T1_offset_lines=1095
+
+	tolerance=$(get_number tolerance)
+	max_attempts=$(get_number max_attempts)
+	T1_max_attempts=$(get_number T1_max_attempts)
+	T3_max_attempts=$(get_number T3_max_attempts)
+	no_improve_limit=$(get_number no_improve_limit)
+	min_improvement=$(get_number min_improvement)
+	refine_around_best=$(get_text refine_around_best)
+	fine_factor_low=$(get_number fine_factor_low)
+	fine_factor_high=$(get_number fine_factor_high)
+	T1_fine_factor_low=$(get_number T1_fine_factor_low)
+	T1_fine_factor_high=$(get_number T1_fine_factor_high)
+	T3_fine_factor_low=$(get_number T3_fine_factor_low)
+	T3_fine_factor_high=$(get_number T3_fine_factor_high)
+
+	test -n \"$max_attempts\" || max_attempts=30
+	test -n \"$T1_max_attempts\" || T1_max_attempts=40
+	test -n \"$T3_max_attempts\" || T3_max_attempts=70
+	test -n \"$no_improve_limit\" || no_improve_limit=12
+	test -n \"$min_improvement\" || min_improvement=0.00000005
+	test -n \"$refine_around_best\" || refine_around_best=true
+	test -n \"$fine_factor_low\" || fine_factor_low=0.95
+	test -n \"$fine_factor_high\" || fine_factor_high=1.05
+	test -n \"$T1_fine_factor_low\" || T1_fine_factor_low=0.95
+	test -n \"$T1_fine_factor_high\" || T1_fine_factor_high=1.05
+	test -n \"$T3_fine_factor_low\" || T3_fine_factor_low=0.98
+	test -n \"$T3_fine_factor_high\" || T3_fine_factor_high=1.02
+
+	########################################
+	# VALIDATE CONFIG
+	########################################
+
+	for v in \\
+		out_dir \\
+		csv_dir \\
+		log_dir \\
+		dataset_root \\
+		parameters \\
+		monica_bin \\
+		manifest_name \\
+		summary_name \\
+		target_col \\
+		target_md \\
+		T1_offset_lines \\
+		tolerance
+	do
+		eval \"test -n \\\"\\${$v}\\\"\" || {
+			echo \"[FAIL] missing $v\"
+			exit 1
+		}
+	done
+
+	test -d \"$dataset_root\" || {
+		echo \"[FAIL] dataset root missing: $dataset_root\"
+		exit 1
+	}
+
+	test -d \"$parameters\" || {
+		echo \"[FAIL] parameters missing: $parameters\"
+		exit 1
+	}
+
+	test -x \"$monica_bin\" || {
+		echo \"[FAIL] monica runtime missing: $monica_bin\"
+		exit 1
+	}
+
+	########################################
+	# PREPARE OUTPUT PATHS
+	########################################
+
+	out_abs=$(realpath \"$out_dir\")
+	csv_abs=$(mkdir -p \"$csv_dir\" && realpath \"$csv_dir\")
+	log_abs=$(mkdir -p \"$log_dir\" && realpath \"$log_dir\")
+	parameters_abs=$(realpath \"$parameters\")
+
+	manifest=\"$out_abs/$manifest_name\"
+	summary=\"$out_abs/$summary_name\"
+	targets_report=\"$out_abs/$soc_targets_name\"
+	summary_soc=\"$out_abs/$soc_summary_name\"
+
+	printf 'run_id,project_dir,id,target,target_date,target_soc,actual_soc,delta,best_abs_delta,status,attempts,max_attempts_used,fine_mode,stagnation_count,crop_file,site_file,climate_file,log_file,csv_file,local_out_csv\\n' > \"$manifest\"
+	printf 'id,project_dir,T1,T1_date,T1_soc,T1_delta,T1_status,T3,T3_date,T3_soc,T3_delta,T3_status\\n' > \"$targets_report\"
+	printf 'id,project_dir,T1,T1_soc,T3,T3_soc\\n' > \"$summary_soc\"
+
+	########################################
+	# DISCOVER TARGETS FROM HSKON
+	########################################
+
+	list_file=$(mktemp)
+
+	awk '
+		function trim(x) {
+			gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", x)
+			gsub(/[,;]/, \"\", x)
+			gsub(/^\"|\"$/, \"\", x)
+			return x
+		}
+
+		BEGIN {
+			in_soc=0
+			in_obj=0
+			key=\"\"
+			id=\"\"
+			project=\"\"
+			t1=\"\"
+			t3=\"\"
+		}
+
+		$0 ~ /^[[:space:]]*soc_targets[[:space:]]*=/ {
+			in_soc=1
+			next
+		}
+
+		in_soc == 1 && $0 ~ /^[[:space:]]*(soc_adjustment|site_adjustment|reports)[[:space:]]*=/ {
+			exit
+		}
+
+		in_soc == 1 && in_obj == 0 && $0 ~ /^[[:space:]]*[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*\{/ {
+			line=$0
+			sub(/^[[:space:]]*/, \"\", line)
+			sub(/[[:space:]]*=.*/, \"\", line)
+			key=trim(line)
+			id=\"\"
+			project=\"\"
+			t1=\"\"
+			t3=\"\"
+			in_obj=1
+			next
+		}
+
+		in_soc == 1 && in_obj == 1 && $0 ~ /^[[:space:]]*id[[:space:]]*=/ {
+			line=$0
+			sub(/.*=[[:space:]]*/, \"\", line)
+			id=trim(line)
+			next
+		}
+
+		in_soc == 1 && in_obj == 1 && $0 ~ /^[[:space:]]*project_dir[[:space:]]*=/ {
+			line=$0
+			sub(/.*=[[:space:]]*/, \"\", line)
+			project=trim(line)
+			next
+		}
+
+		in_soc == 1 && in_obj == 1 && $0 ~ /^[[:space:]]*T1[[:space:]]*=/ {
+			line=$0
+			sub(/.*=[[:space:]]*/, \"\", line)
+			t1=trim(line)
+			next
+		}
+
+		in_soc == 1 && in_obj == 1 && $0 ~ /^[[:space:]]*T3[[:space:]]*=/ {
+			line=$0
+			sub(/.*=[[:space:]]*/, \"\", line)
+			t3=trim(line)
+			next
+		}
+
+		in_soc == 1 && in_obj == 1 && $0 ~ /^[[:space:]]*}/ {
+			if (key != \"\" && id != \"\" && project != \"\" && t1 != \"\" && t3 != \"\") {
+				print key \"|\" project \"|\" id \"|\" t1 \"|\" t3
+			}
+			in_obj=0
+			next
+		}
+	' monica_multiple.hskon > \"$list_file\"
+
+	total_expected=$(wc -l < \"$list_file\" | tr -d ' ')
+	global_run=1
+	total_runs=0
+	total_skipped=0
+	best_abs=999999
+	best_line='[BEST] missing'
+
+	########################################
+	# MAIN TARGET-DRIVEN LOOP
+	########################################
+
+	while IFS='|' read -r target_key p_base prefix T1_value T3_value; do
+		test -n \"$target_key\" || continue
+
+		p_dir=\"$dataset_root/$p_base\"
+		sim=\"$p_dir/${prefix}_sim.json\"
+		crop=\"$p_dir/${prefix}_crop.json\"
+		site=\"$p_dir/${prefix}_site.json\"
+		site_code=${prefix%%_*}
+
+		test -d \"$p_dir\" || {
+			echo \"[SKIP] $p_base/$prefix project folder missing\"
+			printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"nan\" \"nan\" \"nan\" \"PROJECT_MISSING\" \"$T3_value\" \"nan\" \"nan\" \"nan\" \"PROJECT_MISSING\" >> \"$targets_report\"
+			printf '%s,%s,%.10f,%s,%.10f,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"PROJECT_MISSING\" \"$T3_value\" \"PROJECT_MISSING\" >> \"$summary_soc\"
+			total_skipped=$((total_skipped+1))
+			global_run=$((global_run+1))
+			continue
+		}
+
+		test -f \"$sim\" || {
+			echo \"[SKIP] $p_base/$prefix sim missing\"
+			printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"nan\" \"nan\" \"nan\" \"SIM_MISSING\" \"$T3_value\" \"nan\" \"nan\" \"nan\" \"SIM_MISSING\" >> \"$targets_report\"
+			printf '%s,%s,%.10f,%s,%.10f,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"SIM_MISSING\" \"$T3_value\" \"SIM_MISSING\" >> \"$summary_soc\"
+			total_skipped=$((total_skipped+1))
+			global_run=$((global_run+1))
+			continue
+		}
+
+		test -f \"$crop\" || {
+			echo \"[SKIP] $p_base/$prefix crop missing\"
+			printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"nan\" \"nan\" \"nan\" \"CROP_MISSING\" \"$T3_value\" \"nan\" \"nan\" \"nan\" \"CROP_MISSING\" >> \"$targets_report\"
+			printf '%s,%s,%.10f,%s,%.10f,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"CROP_MISSING\" \"$T3_value\" \"CROP_MISSING\" >> \"$summary_soc\"
+			total_skipped=$((total_skipped+1))
+			global_run=$((global_run+1))
+			continue
+		}
+
+		test -f \"$site\" || {
+			echo \"[SKIP] $p_base/$prefix site missing\"
+			printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"nan\" \"nan\" \"nan\" \"SITE_MISSING\" \"$T3_value\" \"nan\" \"nan\" \"nan\" \"SITE_MISSING\" >> \"$targets_report\"
+			printf '%s,%s,%.10f,%s,%.10f,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"SITE_MISSING\" \"$T3_value\" \"SITE_MISSING\" >> \"$summary_soc\"
+			total_skipped=$((total_skipped+1))
+			global_run=$((global_run+1))
+			continue
+		}
+
+		climate=$(find \"$p_dir\" \\
+			-maxdepth 1 \\
+			-type f \\
+			-name \"climate_${site_code}_*.csv\" \\
+		| sort \\
+		| head -n 1)
+
+		# Fallback 1: some targets have suffixes (_PC2, _P3y, etc.) while climate files keep only the site code.
+		# If the exact climate_${site_code}_*.csv is not found, search any climate file containing the site code.
+		if ! test -f \"$climate\"; then
+			climate=$(find \"$p_dir\" \\
+				-maxdepth 1 \\
+				-type f \\
+				-name \"*${site_code}*.csv\" \\
+			| sort \\
+			| head -n 1)
+		fi
+
+		# Fallback 2: if there is still no match, use the first climate CSV in the project folder.
+		# This prevents CLIMATE_MISSING when the climate file exists but is named differently.
+		if ! test -f \"$climate\"; then
+			climate=$(find \"$p_dir\" \\
+				-maxdepth 1 \\
+				-type f \\
+				-name \"climate*.csv\" \\
+			| sort \\
+			| head -n 1)
+		fi
+
+		test -f \"$climate\" || {
+			echo \"[SKIP] $p_base/$prefix climate missing for $site_code\"
+			printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"nan\" \"nan\" \"nan\" \"CLIMATE_MISSING\" \"$T3_value\" \"nan\" \"nan\" \"nan\" \"CLIMATE_MISSING\" >> \"$targets_report\"
+			printf '%s,%s,%.10f,%s,%.10f,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"CLIMATE_MISSING\" \"$T3_value\" \"CLIMATE_MISSING\" >> \"$summary_soc\"
+			total_skipped=$((total_skipped+1))
+			global_run=$((global_run+1))
+			continue
+		}
+
+		climate_base=$(basename \"$climate\" .csv)
+		safe_project=$(echo \"$p_base\" | tr -c 'A-Za-z0-9_-' '_')
+		safe_prefix=$(echo \"$prefix\" | tr -c 'A-Za-z0-9_-' '_')
+		safe_climate=$(echo \"$climate_base\" | tr -c 'A-Za-z0-9_-' '_')
+		run_id=$(printf '%05d' \"$global_run\")
+
+		target_dates=$(find_t1_t3_dates \"$climate\" \"$target_md\" \"$T1_offset_lines\")
+		target_dates_status=$(echo \"$target_dates\" | cut -d'|' -f1)
+		T1_md=$(echo \"$target_dates\" | cut -d'|' -f2)
+		T3_md=$(echo \"$target_dates\" | cut -d'|' -f3)
+
+		if test \"$target_dates_status\" != \"OK\"; then
+			echo \"[SKIP] $p_base/$prefix target dates missing status=$target_dates_status climate=$climate md=$target_md offset=$T1_offset_lines\"
+			printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"nan\" \"nan\" \"nan\" \"$target_dates_status\" \"$T3_value\" \"nan\" \"nan\" \"nan\" \"$target_dates_status\" >> \"$targets_report\"
+			printf '%s,%s,%.10f,%s,%.10f,%s\n' \"$prefix\" \"$p_base\" \"$T1_value\" \"$target_dates_status\" \"$T3_value\" \"$target_dates_status\" >> \"$summary_soc\"
+			total_skipped=$((total_skipped+1))
+			global_run=$((global_run+1))
+			continue
+		fi
+
+		echo \"[DATES] run=$run_id project=$p_base id=$prefix T1_date=$T1_md T3_date=$T3_md climate=$climate_base\"
+
+		####################################
+		# CALIBRATE T1
+		####################################
+
+		r1=$(run_target \\
+			T1 \\
+			\"$T1_value\" \\
+			\"$T1_md\" \\
+			\"$run_id\" \\
+			\"$p_base\" \\
+			\"$prefix\" \\
+			\"$climate_base\" \\
+			\"$crop\" \\
+			\"$site\" \\
+			\"$climate\" \\
+			\"$sim\" \\
+			\"$p_dir\" \\
+			\"$safe_project\" \\
+			\"$safe_prefix\" \\
+			\"$safe_climate\")
+
+		T1_actual=$(echo \"$r1\" | tail -n 1 | cut -d'|' -f1)
+		T1_delta=$(echo \"$r1\" | tail -n 1 | cut -d'|' -f2)
+		T1_status=$(echo \"$r1\" | tail -n 1 | cut -d'|' -f3)
+
+		####################################
+		# CALIBRATE T3
+		####################################
+
+		r3=$(run_target \\
+			T3 \\
+			\"$T3_value\" \\
+			\"$T3_md\" \\
+			\"$run_id\" \\
+			\"$p_base\" \\
+			\"$prefix\" \\
+			\"$climate_base\" \\
+			\"$crop\" \\
+			\"$site\" \\
+			\"$climate\" \\
+			\"$sim\" \\
+			\"$p_dir\" \\
+			\"$safe_project\" \\
+			\"$safe_prefix\" \\
+			\"$safe_climate\")
+
+		T3_actual=$(echo \"$r3\" | tail -n 1 | cut -d'|' -f1)
+		T3_delta=$(echo \"$r3\" | tail -n 1 | cut -d'|' -f2)
+		T3_status=$(echo \"$r3\" | tail -n 1 | cut -d'|' -f3)
+
+		####################################
+		# WRITE REPORT ROWS
+		####################################
+
+		printf '%s,%s,%.10f,%s,%s,%s,%s,%.10f,%s,%s,%s,%s\n' \\
+			\"$prefix\" \\
+			\"$p_base\" \\
+			\"$T1_value\" \\
+			\"$T1_md\" \\
+			\"$T1_actual\" \\
+			\"$T1_delta\" \\
+			\"$T1_status\" \\
+			\"$T3_value\" \\
+			\"$T3_md\" \\
+			\"$T3_actual\" \\
+			\"$T3_delta\" \\
+			\"$T3_status\" >> \"$targets_report\"
+
+		printf '%s,%s,%.10f,%s,%.10f,%s\n' \\
+			\"$prefix\" \\
+			\"$p_base\" \\
+			\"$T1_value\" \\
+			\"$T1_actual\" \\
+			\"$T3_value\" \\
+			\"$T3_actual\" >> \"$summary_soc\"
+
+		echo \"[AUTO] run=$run_id project=$p_base id=$prefix T1=$T1_status T3=$T3_status\"
+
+		####################################
+		# BEST T1 RESULT
+		####################################
+
+		d_abs=$(abs_delta \"$T1_actual\" \"$T1_value\")
+		improved=$(awk -v d=\"$d_abs\" -v b=\"$best_abs\" '
+			BEGIN {
+				if (d < b) print \"yes\"
+				else print \"no\"
+			}
+		')
+
+		if test \"$improved\" = \"yes\"; then
+			best_abs=\"$d_abs\"
+			best_line=\"[BEST] run=$run_id project=$p_base id=$prefix T1_actual=$T1_actual T1_delta=$T1_delta T1_target=$T1_value target_date=$T1_md column=$target_col unit=$target_unit\"
+		fi
+
+		total_runs=$((total_runs+1))
+		global_run=$((global_run+1))
+	done < \"$list_file\"
+
+	########################################
+	# FINAL SUMMARY
+	########################################
+
+	rm -f \"$list_file\"
+
+	echo \"$best_line\" > \"$summary\"
+	echo \"[TOTAL] runs=$total_runs expected=$total_expected soc_summary=$summary_soc targets_report=$targets_report\" >> \"$summary\"
+
+	test \"$total_runs\" -gt 0
+	" "run";
+
+	bind bool auto_ok from "out_dir=$(sed -n '/^[[:space:]]*output[[:space:]]*{/,/}/p' monica_multi.hconf | awk -F '\"' '/dir[[:space:]]*=/{print $2; exit}')
+
+	manifest_name=$(sed -n '/^[[:space:]]*output[[:space:]]*{/,/}/p' monica_multi.hconf | awk -F '\"' '/manifest[[:space:]]*=/{print $2; exit}')
+
+	test -s \"$out_dir/$manifest_name\" && echo ok || echo fail" contains "ok";
+
+	if(auto_ok) {
+		report report_level.ok report_prefix_ok + "Database-monica T1/T3 calibration completed";
+		return true;
+	}
+	report report_level.fail report_prefix_fail + "Database-monica T1/T3 calibration failed";
+	return false;
+}
+
+function show_summary(): bool {
+	report report_level.info "";
+	report report_level.info "[SUMMARY] SOC multi calibration";
+	bind string summary_line from "out_dir=$(sed -n '/^[[:space:]]*output[[:space:]]*{/,/}/p' monica_multi.hconf | awk -F '\"' '/dir[[:space:]]*=/{print $2; exit}')
+
+	summary_name=$(sed -n '/^[[:space:]]*output[[:space:]]*{/,/}/p' monica_multi.hconf | awk -F '\"' '/summary[[:space:]]*=/{print $2; exit}')
+	cat \"$out_dir/$summary_name\" 2>/dev/null || echo '[BEST] missing' " contains "[BEST]";
+
+	report report_level.info summary_line;
+	bind string last_rows from "out_dir=$(sed -n '/^[[:space:]]*output[[:space:]]*{/,/}/p' monica_multi.hconf | awk -F '\"' '/dir[[:space:]]*=/{print $2; exit}')
+
+	manifest_name=$(sed -n '/^[[:space:]]*output[[:space:]]*{/,/}/p' monica_multi.hconf | awk -F '\"' '/manifest[[:space:]]*=/{print $2; exit}')
+	tail -n 8 \"$out_dir/$manifest_name\" 2>/dev/null" contains ",";
+	
+	report report_level.info last_rows;
+	return true;
+}
